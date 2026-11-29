@@ -53,6 +53,11 @@ jobs:
           jq 'del(.home_assistant_domain)' site/firmware/manifest.json > m.json && mv m.json site/firmware/manifest.json
           # Show the release version in the flasher instead of the ESPHome version.
           if [ "$REF_TYPE" = tag ]; then
+            want=$(sed -nE 's/^  version: "([^"]+)".*/\1/p' firmware/common.yaml)
+            if [ "${TAG#v}" != "$want" ]; then
+              echo "::error::tag $TAG does not match version \"$want\" in firmware/common.yaml"
+              exit 1
+            fi
             jq --arg v "${TAG#v}" '.version = $v' site/firmware/manifest.json > m.json
             mv m.json site/firmware/manifest.json
           fi

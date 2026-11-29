@@ -32,6 +32,8 @@ Screenshots from the emulator with synthetic data (`tests/fake_nightscout.py`).
 - 24 h statistics: time in range, mean, min-max, sensor age (when Nightscout has a "Sensor Start").
 - Low (fresh reading below your threshold): solid red screen. Old data (> 15 min): grey and orange.
 - Dimmed backlight at night (22:00-7:00).
+- Firmware version: shown for 3 s at power-on and on a double tap on the value, and on the settings page
+  ("Firmware").
 - Settings on the device web page, saved in flash: Nightscout URL and token, thresholds, time zone.
   Language, rotation and the brightness level are set on the screen.
   No Home Assistant, no cloud, no account: the display talks only to the Nightscout API.

@@ -30,7 +30,7 @@ real hardware. The display must be 480x320 (landscape) for the current layout.
 
 ## Reporting a problem
 
-Include the board, the firmware version, what you expected and the log
+Include the board, the firmware version (double tap the value, or the "Firmware" line on the settings page), what you expected and the log
 (`esphome logs boards/<board>.yaml`, or the browser installer's *Logs & Console*). Remove tokens and URLs
 from the log before posting it.
 
@@ -38,3 +38,8 @@ from the log before posting it.
 
 Please report vulnerabilities privately (GitHub → Security → *Report a vulnerability*) instead of opening a
 public issue.
+
+## Releasing
+
+Set `version` and `version_date` (ddmmyyyy) in `firmware/common.yaml`, then push the tag `v<version>`:
+the workflow refuses a tag that does not match `version`.

@@ -173,6 +173,8 @@ struct State {
   int press_zone = 0;         // icon where the current touch started (gd::Zone)
   int bright_level = -1;      // manual level (index into BRIGHT_LEVELS), -1 = automatic
   bool bright_level_night = false;  // was the manual level chosen at night?
+  bool show_version = false;  // firmware version over the value (3 s, at boot and on a double tap)
+  uint32_t last_tap_ms = 0;   // previous tap on the value, for the double tap
 };
 inline State state;
 
@@ -305,6 +307,16 @@ inline int top_zone(int x, int y) {
   if (x >= 290 && x < 375)
     return ZONE_BRIGHT;
   return ZONE_NONE;
+}
+
+// Double tap on the value (middle panel, between the band scale and the chart): firmware version.
+constexpr uint32_t DOUBLE_TAP_MS = 400;
+inline bool in_value_zone(int x, int y) { return x >= 74 && x < 262 && y >= 36 && y < 262; }
+// True if this tap comes within DOUBLE_TAP_MS of the previous one; a third tap starts a new pair.
+inline bool is_double_tap(uint32_t now_ms, uint32_t &last_ms) {
+  const bool dbl = last_ms != 0 && now_ms - last_ms <= DOUBLE_TAP_MS;
+  last_ms = dbl ? 0 : now_ms;
+  return dbl;
 }
 
 // Chart window on touch: 3h -> 6h -> 24h -> 3h.

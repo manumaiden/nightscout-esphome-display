@@ -154,6 +154,17 @@ inline void draw_icons(Display &it, BaseFont *s, BaseFont *ic, Color c) {
     it.filled_circle(331 + k * 9, 17, 2, k <= state.bright_level ? TEXT : LINE);
 }
 
+// Firmware version over the value panel (common.yaml draws it for 3 s after a double tap and at boot).
+// Every character must be in the glyphs of font_s.
+inline void draw_version(Display &it, BaseFont *s, const char *version, const char *date) {
+  it.filled_rectangle(78, 70, 180, 140, PANEL);
+  it.rectangle(78, 70, 180, 140, LINE);
+  it.print(168, 98, s, TEXT, TextAlign::CENTER, "nightscout-display");
+  it.printf(168, 126, s, TEXT, TextAlign::CENTER, "version %s", version);
+  it.printf(168, 152, s, DIM, TextAlign::CENTER, "(%s)", date);
+  it.print(168, 180, s, DIM, TextAlign::CENTER, "by manumaiden");
+}
+
 inline void draw(Display &it, BaseFont *s, BaseFont *m, BaseFont *xl, BaseFont *ic, ESPTime now) {
   const Texts &tx = texts(state.lang);
   const auto &p = state.ns;

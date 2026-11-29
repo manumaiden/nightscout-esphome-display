@@ -15,10 +15,17 @@ substitutions:
   night_end: "7"
   day_brightness: "100"
   night_brightness: "20"
+  # Firmware version, shown on the screen (boot, double tap on the value), the web page and the log.
+  # Bump both at every release: the CI checks that the tag vX.Y.Z matches `version`.
+  version: "0.1.0"
+  version_date: "29112026"  # ddmmyyyy
 
 esphome:
   name: nightscout-display
   friendly_name: Nightscout Display
+  project:
+    name: manumaiden.nightscout-display
+    version: ${version}
   includes:
     - glucose.h
     - ui.h
@@ -27,6 +34,10 @@ esphome:
     priority: -100  # after the settings are restored
     then:
       - script.execute: apply_settings
+      - lambda: |-
+          ESP_LOGI("app", "nightscout-display version ${version} (${version_date}) by manumaiden");
+          id(fw_version).publish_state("${version} (${version_date}) by manumaiden");
+      - script.execute: show_version
 
 logger:
 
@@ -42,7 +53,7 @@ font:
     id: font_s
     size: 15
     bpp: 4
-    glyphs: " -./0123456789EFILMNRSTWabcdefghilmnoprstuvwx"
+    glyphs: " ()-./0123456789EFILMNRSTWabcdefghilmnoprstuvwxy"
   - file: fonts/ArchivoNarrow-700.ttf
     id: font_m
     size: 24
@@ -81,6 +92,18 @@ globals:
     initial_value: "false"
 
 script:
+  # Version on the screen for 3 s (at boot and on a double tap on the value).
+  - id: show_version
+    mode: restart
+    then:
+      - lambda: |-
+          gd::state.show_version = true;
+          if (id(main_display).is_ready()) id(main_display).update();  // not before setup: see apply_settings
+      - delay: 3s
+      - lambda: |-
+          gd::state.show_version = false;
+          if (id(main_display).is_ready()) id(main_display).update();
+
   # Copies language/unit and thresholds from the settings into gd::state / gd::th; rejects unordered thresholds.
   - id: apply_settings
     mode: queued  # it republishes the thresholds, which call it again
@@ -232,6 +255,9 @@ touchscreen:
           // Top bar icons: the action starts on release (on_release), which knows how long the touch lasted.
           gd::state.press_ms = millis();
           gd::state.press_zone = gd::top_zone(x, y);
+          // Double tap on the value: firmware version for 3 s.
+          if (gd::in_value_zone(x, y) && gd::is_double_tap(millis(), gd::state.last_tap_ms))
+            id(show_version).execute();
           // Touch on the chart (right panel, hour labels included): 3h -> 6h -> 24h -> 3h.
           if (x >= 262 && y >= 36 && y < 290) {
             gd::state.window_h = gd::next_window(gd::state.window_h);
@@ -270,9 +296,19 @@ display:
     update_interval: 1s
     lambda: |-
       gd::draw(it, id(font_s), id(font_m), id(font_xl), id(font_icons), id(rtc).now());
+      if (gd::state.show_version) gd::draw_version(it, id(font_s), "${version}", "${version_date}");
 
 # Settings, saved in flash and editable from the device web page (boards: network.yaml).
 # entity_category config: shown as settings, not as sensors.
+# Shown on the web page; set at boot.
+text_sensor:
+  - platform: template
+    id: fw_version
+    name: Firmware
+    icon: mdi:information-outline
+    entity_category: diagnostic
+    update_interval: never
+
 text:
   - platform: template
     id: ns_url

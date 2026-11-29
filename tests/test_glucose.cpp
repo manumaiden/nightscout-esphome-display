@@ -184,6 +184,17 @@ int main(int argc, char **argv) {
   assert(gd::top_zone(320, 30) == gd::ZONE_BRIGHT && gd::top_zone(340, 36) == gd::ZONE_NONE);
   assert(gd::top_zone(100, 17) == gd::ZONE_NONE && gd::top_zone(420, 17) == gd::ZONE_NONE);  // date, "min ago"
 
+  // double tap on the value: firmware version
+  assert(gd::in_value_zone(168, 100) && !gd::in_value_zone(60, 100) && !gd::in_value_zone(300, 100));  // scale, chart
+  assert(!gd::in_value_zone(168, 20) && !gd::in_value_zone(168, 300));                                 // top bar, stats
+  {
+    uint32_t last = 0;
+    assert(!gd::is_double_tap(1000, last) && gd::is_double_tap(1400, last));   // 400 ms: double
+    assert(!gd::is_double_tap(1600, last));                                    // third tap: starts a new pair
+    assert(!gd::is_double_tap(2100, last) && !gd::is_double_tap(2600, last));  // 500 ms apart: no
+    assert(gd::is_double_tap(0xFFFFFF00u + 300, last = 0xFFFFFF00u));          // across the millis() wrap
+  }
+
   // arrows
   assert(gd::arrow_of("DoubleUp").angle == 90 && gd::arrow_of("DoubleUp").count == 2);
   assert(gd::arrow_of("FortyFiveDown").angle == -45 && gd::arrow_of("FortyFiveDown").count == 1);
