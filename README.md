@@ -54,7 +54,8 @@ Screenshots from the emulator with synthetic data (`tests/fake_nightscout.py`).
 2. **Flash.** Open the installer page <https://manumaiden.github.io/nightscout-esphome-display/> in Chrome or
    Edge on a computer, connect the board over USB and press *Install*.
 3. **WiFi.** The installer asks for your WiFi. If you skip it, join the `Nightscout Display` WiFi from your
-   phone and choose your network there.
+   phone and choose your network there. That network only appears while no WiFi is saved; to change WiFi
+   later, connect over USB and use *Change Wi-Fi* on the installer page.
 4. **Settings.** Open `http://nightscout-display.local/` (or the IP shown by the installer) and set, in this
    order, the **Nightscout URL** and then the **token**; then time zone and thresholds. The display starts in
    English (mmol/L): hold the globe icon for Italian (mg/dL).

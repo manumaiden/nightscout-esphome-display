@@ -1,11 +1,16 @@
 # Network and setup, for the real boards only (the host emulator has no WiFi nor web server).
 # First setup, no WiFi credentials in the firmware:
 #   - from the browser flasher over USB (Improv serial), or
-#   - by joining the "Nightscout Display" WiFi the device opens when it cannot connect (captive portal).
+#   - by joining the "Nightscout Display" WiFi the device opens while it has no WiFi saved (captive portal).
+# To change WiFi later, use "Change Wi-Fi" on the installer page over USB.
 # Then open http://<device-ip>/ (or http://nightscout-display.local/) to set URL, token, thresholds, time zone.
 wifi:
   ap:
     ssid: "Nightscout Display"
+    # The open AP comes up only while no WiFi is saved. With the default (1 min) it would also come up whenever
+    # the home WiFi is down, and the captive portal accepts firmware uploads: anyone in range could flash a
+    # firmware that reads the saved WiFi password and token.
+    ap_timeout: 0s
   on_connect:
     - script.execute: fetch_ns  # at boot the first poll fires before WiFi is up
 
@@ -21,5 +26,5 @@ web_server:
   port: 80
   # No firmware upload from the page: the saved settings survive an update, so a firmware uploaded by
   # anyone on the LAN could read the token. Updates go over USB (installer page). The captive portal can
-  # still update, but only while the display has no WiFi and you are connected to its own network.
+  # still update, but only during first setup (no WiFi saved) and from its own network.
   ota: false
