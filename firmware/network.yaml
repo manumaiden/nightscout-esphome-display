@@ -1,0 +1,25 @@
+# Network and setup, for the real boards only (the host emulator has no WiFi nor web server).
+# First setup, no WiFi credentials in the firmware:
+#   - from the browser flasher over USB (Improv serial), or
+#   - by joining the "Nightscout Display" WiFi the device opens when it cannot connect (captive portal).
+# Then open http://<device-ip>/ (or http://nightscout-display.local/) to set URL, token, thresholds, time zone.
+wifi:
+  ap:
+    ssid: "Nightscout Display"
+  on_connect:
+    - script.execute: fetch_ns  # at boot the first poll fires before WiFi is up
+
+captive_portal:
+
+improv_serial:
+
+# Settings page. No password (a password built into a public firmware would be the same for everyone):
+# anyone on your LAN can change the settings. They cannot get the token: it is write-only, and changing
+# an already set URL clears it. If you build your own firmware, add `auth:` with a username and password.
+web_server:
+  version: 3
+  port: 80
+  # No firmware upload from the page: the saved settings survive an update, so a firmware uploaded by
+  # anyone on the LAN could read the token. Updates go over USB (installer page). The captive portal can
+  # still update, but only while the display has no WiFi and you are connected to its own network.
+  ota: false

@@ -1,0 +1,105 @@
+# Tests and firmware build on every push and pull request.
+# On a version tag (v1.2.3) it also publishes:
+#   - a GitHub Release with the .bin files;
+#   - the browser flasher (docs/index.html + firmware) on GitHub Pages.
+# One-time repository setting: Settings -> Pages -> Source: "GitHub Actions".
+name: firmware
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ESPHOME_VERSION: "2026.10.2"  # keep in sync with firmware/requirements.txt
+  BOARD: firmware/boards/sunton-3248s035c.yaml
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Unit tests (glucose.h)
+        run: g++ -std=c++17 -Wall -Wextra -Werror -Ifirmware tests/test_glucose.cpp -o test_glucose && ./test_glucose
+      - name: Time zone options match tz.h
+        run: python3 tests/check_tz_options.py
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build firmware
+        id: esphome
+        uses: esphome/build-action@ae5408cdbc4f70692bf8e345c4982bca05a93667  # v8.1.0
+        with:
+          yaml-file: ${{ env.BOARD }}
+          version: ${{ env.ESPHOME_VERSION }}
+          complete-manifest: true
+      - name: Collect firmware
+        env:
+          NAME: ${{ steps.esphome.outputs.name }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p site/firmware
+          cp "$NAME"/manifest.json "$NAME"/*.bin site/firmware/
+          # No "Add to Home Assistant" in the installer: this firmware has no native API.
+          jq 'del(.home_assistant_domain)' site/firmware/manifest.json > m.json && mv m.json site/firmware/manifest.json
+          # Show the release version in the flasher instead of the ESPHome version.
+          if [ "$REF_TYPE" = tag ]; then
+            jq --arg v "${TAG#v}" '.version = $v' site/firmware/manifest.json > m.json
+            mv m.json site/firmware/manifest.json
+          fi
+          cat site/firmware/manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: firmware
+          path: site/firmware
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # release
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: firmware
+          path: site/firmware
+      - name: GitHub Release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
+        with:
+          files: site/firmware/*.bin
+          generate_release_notes: true
+      - name: Assemble the flasher page
+        # ESP Web Tools is served from this site, not from a CDN: the npm tarball is checked against a
+        # pinned SHA-512 (its whole code, including the modules it loads on demand).
+        env:
+          EWT_URL: https://registry.npmjs.org/esp-web-tools/-/esp-web-tools-10.5.2.tgz
+          EWT_SHA512: i5qsHv1bnrb/9gmKEN7qIaDTMOMy6OctrgFVXStrU2s79erY2Z7IKydveNk0eDhQTarfwyR4eXspOUIF6kYawg==
+        run: |
+          curl -fsSL "$EWT_URL" -o ewt.tgz
+          [ "$(openssl dgst -sha512 -binary ewt.tgz | base64 -w0)" = "$EWT_SHA512" ] || { echo "esp-web-tools checksum mismatch"; exit 1; }
+          mkdir -p site/esp-web-tools
+          tar xzf ewt.tgz -C site/esp-web-tools --strip-components=3 package/dist/web
+          tar xzf ewt.tgz -O package/LICENSE > site/esp-web-tools/LICENSE  # Apache-2.0: ship the license
+          cp docs/index.html site/
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: site
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

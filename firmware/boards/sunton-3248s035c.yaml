@@ -1,0 +1,113 @@
+# Sunton ESP32-3248S035C: ESP32-WROOM-32 (no PSRAM, 4 MB flash), 3.5" 320x480 ST7796 (SPI),
+# capacitive touch GT911 (I2C), backlight on GPIO27.
+#
+# Tested on a real board (ESP32-D0WD-V3 rev 3.1, CH340 USB serial): display, colours, rotation, touch axes,
+# backlight, browser flashing, Improv WiFi, settings page. Free heap ~125-140 KB while running.
+# Pins from two sources that agree, confirmed on the board:
+#   - github.com/rzeldent/platformio-espressif32-sunton, esp32-3248S035C.json (board defines)
+#   - esp3d.io/esp3d-tft/version_1x/hardware/esp32/sunton-35-3248/ (pin table)
+# Another batch of the board may differ: if so, change the substitutions below.
+#
+# Build and flash over USB (first time), from firmware/:
+#   ../.venv/bin/esphome run boards/sunton-3248s035c.yaml
+substitutions:
+  # If red and blue are swapped: color_order "rgb". If the screen looks like a photo negative:
+  # invert_colors "true". If the image is upside down: rotation 270.
+  color_order: bgr
+  invert_colors: "false"
+  rotation: "90"  # landscape 480x320
+  # Touch axes after the rotation: change these if a tap lands in the wrong place (log: "touch x=.. y=..")
+  touch_swap_xy: "true"
+  touch_mirror_x: "false"
+  touch_mirror_y: "true"
+
+packages:
+  common: !include ../common.yaml
+  network: !include ../network.yaml
+
+esp32:
+  board: esp32dev
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+# Display bus: SCK 14, MOSI 13, MISO 12 (both sources)
+spi:
+  clk_pin: GPIO14
+  mosi_pin: GPIO13
+  miso_pin: GPIO12
+
+# Touch bus: SDA 33, SCL 32 (both sources)
+i2c:
+  sda: GPIO33
+  scl: GPIO32
+  frequency: 400kHz
+
+time:
+  - id: !extend rtc
+    platform: sntp
+
+display:
+  - id: !extend main_display
+    platform: mipi_spi
+    model: ST7796
+    cs_pin: GPIO15
+    dc_pin: GPIO2
+    # reset: wired to EN, no GPIO
+    data_rate: 40MHz  # tested on the board: 12/13/14/15 are the HSPI IOMUX pins
+    # One redraw takes 300-470 ms on the board (drawing, not SPI) and blocks the loop: redraw every 10 s
+    # (clock and "min ago" change per minute); a touch redraws at once, new data shows within 10 s.
+    update_interval: 10s
+    color_order: ${color_order}
+    invert_colors: ${invert_colors}
+    rotation: ${rotation}
+    # No PSRAM: a full 480x320 16-bit frame (300 KB) does not fit. 12.5% = 37.5 KB, drawn in 8 passes.
+    buffer_size: 12.5%
+
+touchscreen:
+  - id: !extend touch
+    platform: gt911
+    address: 0x5D  # found by an I2C scan on the board (only device on the bus)
+    reset_pin: GPIO25
+    # No interrupt_pin: on this board the GT911 INT line is routed to GND by mistake (esp3d.io), so
+    # the driver polls instead.
+    update_interval: 50ms
+    transform:
+      swap_xy: ${touch_swap_xy}
+      mirror_x: ${touch_mirror_x}
+      mirror_y: ${touch_mirror_y}
+
+# Backlight PWM on GPIO27 (both sources), dimmed at night by the brightness computed in common.yaml.
+output:
+  - platform: ledc
+    id: backlight_pwm
+    pin: GPIO27
+    frequency: 5000Hz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: "Backlight"
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 1s
+
+interval:
+  # Free memory in the log (no PSRAM): useful when reporting problems.
+  - interval: 5min
+    then:
+      - lambda: |-
+          ESP_LOGI("mem", "free heap %u B, min since boot %u B, largest block %u B",
+                   (unsigned) heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                   (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+                   (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+  - interval: 1s  # the bulb icon must react at once; the backlight is touched only when the value changes
+    then:
+      - lambda: |-
+          static int applied = -2;
+          const int pct = gd::state.brightness_pct;
+          if (pct < 0 || pct == applied) return;  // -1 = not computed yet (no time)
+          applied = pct;
+          auto call = id(backlight).turn_on();
+          call.set_brightness(pct / 100.0f);
+          call.perform();

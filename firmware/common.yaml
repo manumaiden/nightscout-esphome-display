@@ -1,0 +1,408 @@
+# Shared by the emulator (emulator.yaml) and the boards (boards/*.yaml).
+# Only logic and drawing here; platform, display, touch and clock come from the specific files,
+# which extend the same ids (main_display, touch, rtc) with `id: !extend <id>`.
+substitutions:
+  # Initial values of the settings: used only until they are changed on the device (web page), then
+  # the saved values win. Leave them empty for a generic firmware; the emulator passes them with -s.
+  ns_url: ""
+  ns_token: ""
+  language: "1"     # 1 = English (mmol/L), 0 = Italian (mg/dL); then changed by holding the globe icon
+  time_zone: "UTC"  # one of the options of the "Time zone" select below
+  poll_interval: 5min
+  # Night brightness (local hours, the night may span midnight). The board file applies it to the
+  # backlight; it stays dimmed in the low state too: this is not an alarm device.
+  night_start: "22"
+  night_end: "7"
+  day_brightness: "100"
+  night_brightness: "20"
+
+esphome:
+  name: nightscout-display
+  friendly_name: Nightscout Display
+  includes:
+    - glucose.h
+    - ui.h
+    - tz.h
+  on_boot:
+    priority: -100  # after the settings are restored
+    then:
+      - script.execute: apply_settings
+
+logger:
+
+# Settings changed on the screen or the web page reach the flash within 5 s (default 1 min: unplugging
+# the display right after a change lost it). Flash is written only when something changed.
+preferences:
+  flash_write_interval: 5s
+
+# Archivo Narrow (SIL OFL 1.1, fonts/OFL.txt), local files: no download at every build.
+# bpp 4 = anti-aliased edges; glyphs limited to what ui.h actually prints (less flash).
+font:
+  - file: fonts/ArchivoNarrow-400.ttf
+    id: font_s
+    size: 15
+    bpp: 4
+    glyphs: " -./0123456789EFILMNRSTWabcdefghilmnoprstuvwx"
+  - file: fonts/ArchivoNarrow-700.ttf
+    id: font_m
+    size: 24
+    bpp: 4
+    glyphs: " %+-.0123456789:ABCDEFGHILMNOPRSTUVWYdg"
+  - file: fonts/ArchivoNarrow-700.ttf
+    id: font_xl
+    size: 96
+    bpp: 4
+    glyphs: "-.0123456789"
+  # Top bar icons: Material Design Icons (Apache 2.0, fonts/MDI-LICENSE.txt), file reduced to 3 symbols
+  # with pyftsubset: earth F01E7, screen-rotation F0475, lightbulb-on-outline F06E9.
+  - file: fonts/mdi-subset.ttf
+    id: font_icons
+    size: 24
+    bpp: 4
+    glyphs: ["\U000F01E7", "\U000F0475", "\U000F06E9"]
+
+http_request:
+  id: http
+  timeout: 10s
+  useragent: nightscout-display
+
+globals:
+  # Display language, saved in flash (gd::Lang): 1 = English (mmol/L), 0 = Italian (mg/dL).
+  # Changed by holding the globe icon in the top bar.
+  - id: ui_lang
+    type: int
+    restore_value: true
+    initial_value: "${language}"
+  # Screen turned 180° (hold the rotation icon), saved in flash: the board has no orientation sensor.
+  # Landscape only: the layout does not fit in portrait.
+  - id: ui_flip
+    type: bool
+    restore_value: true
+    initial_value: "false"
+
+script:
+  # Copies language/unit and thresholds from the settings into gd::state / gd::th; rejects unordered thresholds.
+  - id: apply_settings
+    mode: queued  # it republishes the thresholds, which call it again
+    then:
+      - lambda: |-
+          gd::state.lang = id(ui_lang) == gd::LANG_EN ? gd::LANG_EN : gd::LANG_IT;
+          gd::state.mmol = gd::uses_mmol(gd::state.lang);
+          // At boot a number may run this before the others have a value: skip until all do.
+          const bool ready = id(th_very_low).has_state() && id(th_low).has_state() && id(th_high).has_state();
+          if (ready && !gd::set_thresholds((int) id(th_very_low).state, (int) id(th_low).state, (int) id(th_high).state)) {
+            ESP_LOGW("cfg", "thresholds %d/%d/%d rejected (need very low < low < high), kept %d/%d/%d", (int) id(th_very_low).state,
+                     (int) id(th_low).state, (int) id(th_high).state, gd::th.very_low, gd::th.low, gd::th.high);
+            id(restore_thresholds).execute();
+          }
+          ESP_LOGI("cfg", "language %s, units %s, thresholds %d/%d/%d mg/dL", gd::state.lang == gd::LANG_EN ? "EN" : "IT", gd::state.mmol ? "mmol/L" : "mg/dL", gd::th.very_low, gd::th.low, gd::th.high);
+          // At boot this runs from the select/number setup, before the display has allocated its buffer.
+          if (id(main_display).is_ready()) id(main_display).update();
+
+  # Applies the 180° flip: base rotation of the platform (board 90°, emulator 0°) + 180° if flipped.
+  # On the board it is a hardware command (MADCTL), no cost.
+  - id: apply_rotation
+    then:
+      - lambda: |-
+          static int base = -1;
+          if (base < 0) base = (int) id(main_display).get_rotation();
+          auto want = (display::DisplayRotation) ((base + (id(ui_flip) ? 180 : 0)) % 360);
+          if (id(main_display).get_rotation() != want) {
+            id(main_display).set_rotation(want);  // before setup it is only stored: setup applies it
+            ESP_LOGI("ui", "rotation %d", (int) want);
+            if (id(main_display).is_ready()) id(main_display).update();  // not before setup: see apply_settings
+          }
+
+  # Sets (and so saves) the accepted thresholds again. Delayed because the number saves the rejected
+  # value to flash right after on_value returns; without the delay it would come back at the next boot.
+  - id: restore_thresholds
+    mode: restart
+    then:
+      - delay: 20ms
+      - lambda: |-
+          id(th_very_low).make_call().set_value(gd::th.very_low).perform();
+          id(th_low).make_call().set_value(gd::th.low).perform();
+          id(th_high).make_call().set_value(gd::th.high).perform();
+
+  - id: fetch_ns
+    mode: single
+    then:
+      - lambda: |-
+          std::string url = id(ns_url).state;
+          const std::string &token = id(ns_token_store).state;
+          while (!url.empty() && url.back() == '/')
+            url.pop_back();
+          if (token.empty() || (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0)) {
+            gd::state.fetch_status = gd::NOT_CONFIGURED;
+            ESP_LOGW("ns", "Nightscout URL (http:// or https://) or token not set");
+            return;
+          }
+          // Token in the api-secret header (Nightscout accepts it as a token, read-only), not in
+          // the URL: on errors http_request writes the URL to the log.
+          std::vector<http_request::Header> hdr{{"api-secret", token}};
+          uint8_t buf[512];
+
+          auto c = id(http).get(url + "/api/v1/entries.json?count=288", hdr);
+          if (!c || c->status_code != 200) {
+            gd::state.fetch_status = c ? c->status_code : -1;
+            ESP_LOGW("ns", "entries: HTTP %d", gd::state.fetch_status);
+            if (c) c->end();
+            return;
+          }
+          // Separate parser (static: 2 KB off the stack): if the read breaks off, the data of the
+          // previous fetch is kept.
+          static gd::EntriesParser p;
+          p.reset();
+          uint32_t last = millis();
+          bool ok = false;
+          while (true) {
+            int r = c->read(buf, sizeof(buf));
+            App.feed_wdt();
+            auto res = http_request::http_read_loop_result(r, last, 10000, c->is_read_complete());
+            if (res == http_request::HttpReadLoopResult::RETRY) continue;
+            if (res == http_request::HttpReadLoopResult::DATA) { p.feed((const char *) buf, r); continue; }
+            ok = res == http_request::HttpReadLoopResult::COMPLETE;
+            break;
+          }
+          c->end();
+          if (!ok || p.n == 0) {
+            gd::state.fetch_status = -1;
+            ESP_LOGW("ns", "entries: incomplete or empty read (%d readings)", p.n);
+            return;
+          }
+          gd::state.ns = p;
+          gd::state.fetch_status = 200;
+          ESP_LOGI("ns", "entries: %d readings, latest %u mg/dL %s", p.n, p.out[0].sgv, p.direction);
+
+          // Sensor start: small answer (count=1), a fixed buffer is enough. The explicit created_at
+          // filter is needed: without it Nightscout returns only the treatments of the last days.
+          // Space as %20, not +: in the emulator cpp-httplib turns + into %2B.
+          auto t = id(http).get(url + "/api/v1/treatments.json?find%5BeventType%5D=Sensor%20Start&find%5Bcreated_at%5D%5B%24gte%5D=2000-01-01&count=1", hdr);
+          if (t && t->status_code == 200) {
+            static char tb[1024];
+            size_t len = 0;
+            last = millis();
+            while (len < sizeof(tb) - 1) {
+              int r = t->read((uint8_t *) tb + len, sizeof(tb) - 1 - len);
+              App.feed_wdt();
+              auto res = http_request::http_read_loop_result(r, last, 10000, t->is_read_complete());
+              if (res == http_request::HttpReadLoopResult::RETRY) continue;
+              if (res != http_request::HttpReadLoopResult::DATA) break;
+              len += r;
+            }
+            tb[len] = '\0';
+            uint32_t s;
+            gd::state.sensor_start = gd::created_at_epoch(tb, s) ? s : 0;
+            ESP_LOGI("ns", "treatments: %u bytes, sensor start %u", (unsigned) len, (unsigned) gd::state.sensor_start);
+          }
+          else
+            ESP_LOGW("ns", "treatments: HTTP %d", t ? t->status_code : -1);
+          if (t) t->end();
+
+interval:  # also fires right after boot
+  - interval: ${poll_interval}
+    then:
+      - script.execute: fetch_ns
+  - interval: 1min
+    then:
+      - script.execute: apply_rotation  # at boot too, with the saved value
+      - lambda: |-
+          auto now = id(rtc).now();
+          if (!now.is_valid()) return;
+          bool night = gd::is_night(now.hour, ${night_start}, ${night_end});
+          int pct = gd::effective_brightness(night, ${day_brightness}, ${night_brightness},
+                                             gd::state.bright_level, gd::state.bright_level_night);
+          if (pct != gd::state.brightness_pct) {
+            gd::state.brightness_pct = pct;
+            ESP_LOGI("ui", "brightness %d%%", pct);
+          }
+
+time:
+  - id: rtc
+    timezone: UTC  # replaced at runtime by the "Time zone" setting (tz.h)
+
+touchscreen:
+  - id: touch
+    on_touch:
+      - lambda: |-
+          // Coordinates of the screen as you see it: if it is flipped, flip the touch too.
+          int x = touch.x, y = touch.y;
+          if (id(ui_flip)) { x = 479 - x; y = 319 - y; }
+          ESP_LOGI("touch", "x=%d y=%d", x, y);
+          // Top bar icons: the action starts on release (on_release), which knows how long the touch lasted.
+          gd::state.press_ms = millis();
+          gd::state.press_zone = gd::top_zone(x, y);
+          // Touch on the chart (right panel, hour labels included): 3h -> 6h -> 24h -> 3h.
+          if (x >= 262 && y >= 36 && y < 290) {
+            gd::state.window_h = gd::next_window(gd::state.window_h);
+            ESP_LOGI("touch", "chart window %dh", gd::state.window_h);
+            id(main_display).update();
+          }
+    on_release:
+      - lambda: |-
+          const int zone = gd::state.press_zone;
+          const bool held = millis() - gd::state.press_ms >= gd::HOLD_MS;
+          gd::state.press_zone = gd::ZONE_NONE;
+          if (zone == gd::ZONE_BRIGHT) {
+            // Bulb (one tap): low -> medium -> high, until the next day/night change.
+            auto now = id(rtc).now();
+            gd::state.bright_level = gd::next_bright_level(gd::state.brightness_pct < 0 ? 100 : gd::state.brightness_pct);
+            gd::state.bright_level_night = now.is_valid() && gd::is_night(now.hour, ${night_start}, ${night_end});
+            gd::state.brightness_pct = gd::BRIGHT_LEVELS[gd::state.bright_level];
+            ESP_LOGI("ui", "manual brightness %d%%", gd::state.brightness_pct);
+          } else if (zone == gd::ZONE_LANG && held) {
+            // Globe (hold): English (mmol/L) <-> Italian (mg/dL).
+            id(ui_lang) = id(ui_lang) == gd::LANG_EN ? gd::LANG_IT : gd::LANG_EN;
+            id(apply_settings).execute();  // copies it to gd::state and redraws
+            return;
+          } else if (zone == gd::ZONE_FLIP && held) {
+            // Rotation (hold): screen turned 180° and back.
+            id(ui_flip) = !id(ui_flip);
+            ESP_LOGI("touch", "screen %s", id(ui_flip) ? "flipped" : "normal");
+            id(apply_rotation).execute();
+          } else {
+            return;
+          }
+          id(main_display).update();
+
+display:
+  - id: main_display
+    update_interval: 1s
+    lambda: |-
+      gd::draw(it, id(font_s), id(font_m), id(font_xl), id(font_icons), id(rtc).now());
+
+# Settings, saved in flash and editable from the device web page (boards: network.yaml).
+# entity_category config: shown as settings, not as sensors.
+text:
+  - platform: template
+    id: ns_url
+    name: "Nightscout URL"
+    icon: mdi:web
+    entity_category: config
+    mode: text
+    max_length: 120
+    optimistic: true
+    restore_value: true
+    initial_value: "${ns_url}"
+    # set_action, not on_value: on_value also fires when the value is restored at boot (double fetch).
+    # Any URL change clears a token that is already set: otherwise anyone on the LAN could point the
+    # display at their own server and receive the token in the request header. So: URL first, then token.
+    # (x = new value; state is still the old one here.)
+    set_action:
+      - if:
+          condition:
+            lambda: return x != id(ns_url).state && !id(ns_token_store).state.empty();
+          then:
+            - text.set:
+                id: ns_token_store
+                value: ""
+            - logger.log:
+                level: WARN
+                tag: cfg
+                format: "Nightscout URL changed: token cleared, enter it again"
+      - delay: 50ms  # lets the optimistic state update before fetch_ns reads it
+      - script.execute: fetch_ns
+  # The token is write-only: the real value lives in this internal entity (never shown on the web
+  # page or the API); the visible one only says whether it is set.
+  - platform: template
+    id: ns_token_store
+    internal: true
+    mode: password
+    max_length: 80
+    optimistic: true
+    restore_value: true
+    initial_value: "${ns_token}"
+  - platform: template
+    id: ns_token
+    name: "Nightscout token (read-only Subject)"
+    icon: mdi:key
+    entity_category: config
+    mode: password
+    max_length: 80
+    update_interval: 2s
+    lambda: |-
+      return std::string(id(ns_token_store).state.empty() ? "not set" : "set");
+    set_action:
+      - text.set:
+          id: ns_token_store
+          value: !lambda return x;
+      - script.execute: fetch_ns
+
+select:
+  # Local time for the clock and the night brightness. Fixed list: see tz.h.
+  - platform: template
+    id: time_zone
+    name: "Time zone"
+    icon: mdi:earth
+    entity_category: config
+    options:
+      - "UTC"
+      - "London, Dublin, Lisbon"
+      - "Central Europe (Rome, Paris, Berlin)"
+      - "Eastern Europe (Athens, Helsinki)"
+      - "Moscow, Istanbul"
+      - "India"
+      - "China, Singapore"
+      - "Japan, Korea"
+      - "Australia East (Sydney, Melbourne)"
+      - "Australia Brisbane"
+      - "New Zealand"
+      - "US Eastern"
+      - "US Central"
+      - "US Mountain"
+      - "US Arizona"
+      - "US Pacific"
+      - "Brazil (Sao Paulo)"
+    initial_option: "${time_zone}"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - lambda: |-
+          if (!gd::apply_tz(x.c_str()))
+            ESP_LOGW("cfg", "unknown time zone");
+          if (id(main_display).is_ready()) id(main_display).update();  // not before setup: see apply_settings
+
+# Thresholds in mg/dL (mmol/L x 18: 3.0 = 55, 3.9 = 70, 10.0 = 180). Unordered values are rejected.
+number:
+  - platform: template
+    id: th_very_low
+    name: "Very low threshold"
+    unit_of_measurement: mg/dL
+    entity_category: config
+    mode: box
+    min_value: 40
+    max_value: 100
+    step: 1
+    initial_value: 55
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_settings
+  - platform: template
+    id: th_low
+    name: "Low threshold"
+    unit_of_measurement: mg/dL
+    entity_category: config
+    mode: box
+    min_value: 50
+    max_value: 120
+    step: 1
+    initial_value: 70
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_settings
+  - platform: template
+    id: th_high
+    name: "High threshold"
+    unit_of_measurement: mg/dL
+    entity_category: config
+    mode: box
+    min_value: 120
+    max_value: 300
+    step: 1
+    initial_value: 180
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_settings

@@ -1,0 +1,60 @@
+# Emulator on the PC: a 480x320 SDL window instead of the screen, the mouse instead of touch.
+# Run (from firmware/): ../.venv/bin/esphome -s ns_url http://localhost:1337 run emulator.yaml
+# Settings are saved in ~/.esphome/prefs/ (ESPHOME_PREFDIR overrides it).
+# Key S = BMP screenshot in .esphome/snapshots/
+substitutions:
+  ns_token: !secret ns_token  # firmware/secrets.yaml, emulator only
+
+packages:
+  common: !include common.yaml
+
+# Native API, emulator only: lets scripts change the settings (the web page does not exist on the
+# host platform). Never exposed beyond this PC in normal use.
+api:
+
+# Automatic screenshots after boot (3h window, 24h window, the other language, screen flipped 180°),
+# then back to normal: they let you check the rendering without looking at the window.
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - delay: 6s
+      - snapshot.take: main_display
+      - lambda: |-
+          gd::state.window_h = 24;
+          id(main_display).update();
+      - delay: 2s
+      - snapshot.take: main_display
+      - lambda: |-
+          gd::state.window_h = 3;
+          id(ui_lang) = 1 - id(ui_lang);
+      - script.execute: apply_settings
+      - delay: 2s
+      - snapshot.take: main_display
+      - lambda: |-
+          id(ui_lang) = 1 - id(ui_lang);
+          id(ui_flip) = !id(ui_flip);
+      - script.execute: apply_settings
+      - script.execute: apply_rotation
+      - delay: 2s
+      - snapshot.take: main_display
+      - lambda: id(ui_flip) = !id(ui_flip);
+      - script.execute: apply_rotation
+
+host:
+
+time:
+  - id: !extend rtc
+    platform: host
+
+display:
+  - id: !extend main_display
+    platform: sdl
+    dimensions:
+      width: 480
+      height: 320
+    snapshot_key: SDLK_s
+
+touchscreen:
+  - id: !extend touch
+    platform: sdl
